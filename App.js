@@ -111,7 +111,10 @@ export default function App() {
         getGardesEnCours(user.id, role).then(g => setGardeEnCours(g?.[0] ?? null)).catch(() => {});
       }
       setActiveTab('journal');
-    } else if (data.type === 'demande') {
+    } else if (data.type === 'demande' || data.type === 'demande_ouverte') {
+      // Demandes directes et publiques : onglet Demandes du pawsitter
+      setActiveTab(role === 'petsitter' ? 'demandes' : 'journal');
+    } else if (data.type === 'journal_valide') {
       setActiveTab('journal');
     }
   });

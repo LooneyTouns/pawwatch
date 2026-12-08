@@ -3,16 +3,16 @@ import React, { useState, useEffect, useCallback } from 'react';
 import {
   View, Text, ScrollView, RefreshControl,
   TouchableOpacity, StyleSheet, Image, ActivityIndicator,
-  Modal, TextInput, Alert,
+  Modal, TextInput, Alert, Linking,
 } from 'react-native';
 import { COLORS, FONTS, RADIUS, SHADOW } from '../../lib/theme';
 import { Badge, Avatar, Card, SectionLabel } from '../../components/UI';
 import { supabase, getJournaux, validerJournal, marquerGardeTerminee, soumettreAvis, hasAvis, getHistoriqueProprio, getMesDemandesOuvertes, annulerDemandeOuverte, creerDemandeOuverte, modifierDemandeOuverte, getAnimaux, getDemandesEnvoyees, annulerDemandeDirecte } from '../../lib/supabase';
-import { sendLocalNotification } from '../../hooks/useNotifications';
 import DemandeGardeModal from '../../components/DemandeGardeModal';
 import CartePromenade from '../../components/CartePromenade';
 import { SERVICE_MAP } from '../../lib/services';
 import { fichesCompletes } from '../../lib/animaux';
+import { SUPPORT_EMAIL } from '../../lib/config';
 
 const DOG_ICON = require('../../assets/dog-icon.png');
 const CAT_ICON = require('../../assets/cat-icon.png');
@@ -524,13 +524,34 @@ export default function JournalScreen({ garde, user, onGardeTerminee, onComplete
     }
   };
 
+  // Le pawsitter reçoit une notification push envoyée par la base (déclencheur sur journaux)
   const handleValider = async (journalId) => {
-    await validerJournal(journalId);
-    setJournaux(j => j.map(x => x.id === journalId ? { ...x, vu_par_proprio: true } : x));
-    await sendLocalNotification({
-      title: '👍 Journal validé',
-      body: 'Le pawsitter a été notifié de votre validation.',
-    });
+    try {
+      await validerJournal(journalId);
+      setJournaux(j => j.map(x => x.id === journalId ? { ...x, vu_par_proprio: true } : x));
+    } catch (e) {
+      Alert.alert('Erreur', e?.message ?? 'Impossible de valider ce journal.');
+    }
+  };
+
+  const signalerProbleme = async () => {
+    const lignes = [
+      'Bonjour,',
+      '',
+      'Je souhaite signaler un problème concernant ma garde en cours :',
+      `- Pawsitter : ${garde.users?.nom ?? '—'}`,
+      `- Dates : du ${new Date(garde.date_debut).toLocaleDateString('fr-FR')} au ${new Date(garde.date_fin).toLocaleDateString('fr-FR')}`,
+      `- Référence de la garde : ${garde.id}`,
+      '',
+      'Description du problème :',
+      '',
+    ];
+    const url = `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent('Signalement — garde en cours')}&body=${encodeURIComponent(lignes.join('\n'))}`;
+    try {
+      await Linking.openURL(url);
+    } catch {
+      Alert.alert('Aucune messagerie trouvée', `Écris-nous à ${SUPPORT_EMAIL} en indiquant la référence ${garde.id}.`);
+    }
   };
 
   if (loading) return (
@@ -631,15 +652,16 @@ export default function JournalScreen({ garde, user, onGardeTerminee, onComplete
         submitting={submittingAvis}
       />
 
-      {/* Signalement */}
-      <TouchableOpacity style={styles.alertBox} activeOpacity={0.7}
-        onPress={() => sendLocalNotification({ title: '⚠️ Signalement envoyé', body: 'Le support PawWatch a été alerté.' })}>
-        <Text style={styles.alertIcon}>⚠️</Text>
-        <View>
-          <Text style={styles.alertTitle}>Signaler un problème</Text>
-          <Text style={styles.alertSub}>Contacter le pawsitter ou le support</Text>
-        </View>
-      </TouchableOpacity>
+      {/* Signalement : masqué tant qu'aucune adresse de support n'est configurée (lib/config.js) */}
+      {SUPPORT_EMAIL ? (
+        <TouchableOpacity style={styles.alertBox} activeOpacity={0.7} onPress={signalerProbleme}>
+          <Text style={styles.alertIcon}>⚠️</Text>
+          <View>
+            <Text style={styles.alertTitle}>Signaler un problème</Text>
+            <Text style={styles.alertSub}>Écrire au support PawWatch</Text>
+          </View>
+        </TouchableOpacity>
+      ) : null}
 
       {historique.length > 0 && (
         <>
