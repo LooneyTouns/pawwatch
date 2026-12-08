@@ -1,83 +1,75 @@
-// hooks/useNotifications.js — Notifications push avec Expo
 import { useState, useEffect, useRef } from 'react';
 import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
 import { Platform } from 'react-native';
 import { supabase } from '../lib/supabase';
+import appConfig from '../app.json';
 
-// Configuration globale : afficher la notif même si l'app est ouverte
-try {
-  Notifications.setNotificationHandler({
-    handleNotification: async () => ({
-      shouldShowAlert: true,
-      shouldPlaySound: true,
-      shouldSetBadge: true,
-    }),
-  });
-} catch (e) {
-  console.warn('setNotificationHandler non disponible:', e.message);
+const IS_WEB = Platform.OS === 'web';
+const EAS_PROJECT_ID = appConfig?.expo?.extra?.eas?.projectId;
+
+// Native uniquement : afficher la notif même si l'app est au premier plan
+if (!IS_WEB) {
+  try {
+    Notifications.setNotificationHandler({
+      handleNotification: async () => ({
+        shouldShowBanner: true,
+        shouldShowList:   true,
+        shouldPlaySound:  true,
+        shouldSetBadge:   true,
+      }),
+    });
+  } catch {}
 }
 
-export function useNotifications(userId) {
+// onOuvrir(data) : appelé quand l'utilisateur touche une notification (data envoyée par la base :
+// { type: 'demande' | 'reponse' | 'message' | 'journal', garde_id?, conv_id? }).
+export function useNotifications(userId, onOuvrir) {
   const [expoPushToken, setExpoPushToken] = useState(null);
-  const [notification, setNotification] = useState(null);
-  const notificationListener = useRef();
   const responseListener = useRef();
+  const onOuvrirRef      = useRef(onOuvrir);
+  onOuvrirRef.current    = onOuvrir;
 
   useEffect(() => {
+    if (IS_WEB || !userId) return; // expo-notifications non supporté sur web
+
     registerForPushNotificationsAsync(userId)
       .then(token => { if (token) setExpoPushToken(token); })
-      .catch(e => console.warn('Push token error:', e.message));
+      .catch(() => {});
 
+    const ouvrir = (response) => {
+      const data = response?.notification?.request?.content?.data;
+      if (data?.type) onOuvrirRef.current?.(data);
+    };
     try {
-      notificationListener.current = Notifications.addNotificationReceivedListener(notif => {
-        setNotification(notif);
-      });
-      responseListener.current = Notifications.addNotificationResponseReceivedListener(response => {
-        console.log('Notif cliquée:', response);
-      });
-    } catch (e) {
-      console.warn('Notification listeners non disponibles:', e.message);
-    }
+      responseListener.current = Notifications.addNotificationResponseReceivedListener(ouvrir);
+      // App lancée en touchant une notification alors qu'elle était fermée
+      Notifications.getLastNotificationResponseAsync().then(ouvrir).catch(() => {});
+    } catch {}
 
     return () => {
-      try {
-        if (notificationListener.current)
-          Notifications.removeNotificationSubscription(notificationListener.current);
-        if (responseListener.current)
-          Notifications.removeNotificationSubscription(responseListener.current);
-      } catch (e) {}
+      try { responseListener.current?.remove(); } catch {}
     };
   }, [userId]);
 
-  return { expoPushToken, notification };
+  return { expoPushToken };
 }
 
 async function registerForPushNotificationsAsync(userId) {
-  if (!Device.isDevice) {
-    console.warn('Les notifs push nécessitent un vrai appareil.');
-    return null;
-  }
+  if (!Device.isDevice) return null;
 
   let finalStatus = 'undetermined';
   try {
-    const { status: existingStatus } = await Notifications.getPermissionsAsync();
-    finalStatus = existingStatus;
-    if (existingStatus !== 'granted') {
+    const { status: existing } = await Notifications.getPermissionsAsync();
+    finalStatus = existing;
+    if (existing !== 'granted') {
       const { status } = await Notifications.requestPermissionsAsync();
       finalStatus = status;
     }
-  } catch (e) {
-    console.warn('Permissions notifs non disponibles:', e.message);
-    return null;
-  }
+  } catch { return null; }
 
-  if (finalStatus !== 'granted') {
-    console.warn('Permission notifs refusée.');
-    return null;
-  }
+  if (finalStatus !== 'granted') return null;
 
-  // Canal Android obligatoire
   if (Platform.OS === 'android') {
     await Notifications.setNotificationChannelAsync('pawwatch', {
       name: 'PawWatch',
@@ -88,39 +80,58 @@ async function registerForPushNotificationsAsync(userId) {
   }
 
   try {
-    const { data: token } = await Notifications.getExpoPushTokenAsync();
+    const { data: token } = await Notifications.getExpoPushTokenAsync(
+      EAS_PROJECT_ID ? { projectId: EAS_PROJECT_ID } : undefined,
+    );
     if (userId && token) {
-      await supabase.from('users').update({ push_token: token }).eq('id', userId);
+      const { error } = await supabase.from('users').update({ push_token: token }).eq('id', userId);
+      if (error) console.warn('[push_token]', error.message);
     }
     return token;
   } catch (e) {
-    console.warn('Push token non disponible:', e.message);
+    // Android + Expo Go (SDK 53+) : notifications push indisponibles, il faut un build de développement
+    console.warn('[notifications push]', e?.message ?? e);
     return null;
   }
 }
 
-// ─── Envoyer une notif locale (test, rappels) ────────────────────
-export async function sendLocalNotification({ title, body, data = {} }) {
-  await Notifications.scheduleNotificationAsync({
-    content: { title, body, data, sound: true },
-    trigger: null, // immédiat
-  });
+// ─── Notification locale immédiate ───────────────────────────────
+export async function sendLocalNotification({ title, body }) {
+  if (IS_WEB) {
+    // Fallback : API Notification du navigateur
+    if (typeof Notification === 'undefined') return;
+    if (Notification.permission === 'default') {
+      await Notification.requestPermission().catch(() => {});
+    }
+    if (Notification.permission === 'granted') {
+      try { new Notification(title, { body, icon: '/assets/logo.a556ee6608e4a92b8c5e983ad71eecf2.png' }); } catch {}
+    }
+    return;
+  }
+  try {
+    await Notifications.scheduleNotificationAsync({
+      content: { title, body, sound: true },
+      trigger: null,
+    });
+  } catch {}
 }
 
-// ─── Planifier un rappel quotidien à 20h ─────────────────────────
+// ─── Rappel quotidien à 20h (natif uniquement) ───────────────────
 export async function scheduleJournalReminder(gardienName) {
-  await Notifications.cancelAllScheduledNotificationsAsync();
-
-  await Notifications.scheduleNotificationAsync({
-    content: {
-      title: '🐾 Journal non rempli',
-      body: `${gardienName}, le journal de ce soir n'a pas encore été envoyé.`,
-      data: { screen: 'JournalForm' },
-    },
-    trigger: {
-      hour: 20,
-      minute: 0,
-      repeats: true,
-    },
-  });
+  if (IS_WEB) return; // Notifications planifiées impossibles sans Service Worker sur web
+  try {
+    await Notifications.cancelAllScheduledNotificationsAsync();
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title: '🐾 Journal non rempli',
+        body:  `${gardienName}, le journal de ce soir n'a pas encore été envoyé.`,
+        data:  { screen: 'JournalForm' },
+      },
+      trigger: {
+        type:   Notifications.SchedulableTriggerInputTypes.DAILY,
+        hour:   20,
+        minute: 0,
+      },
+    });
+  } catch {}
 }
