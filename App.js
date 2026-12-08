@@ -100,8 +100,21 @@ export default function App() {
   const [activeConversationId, setActiveConversationId] = useState(null);
   const activeConversation = conversations.find(c => c.id === activeConversationId) ?? null;
 
-  // Hook notifications
-  useNotifications(user?.id);
+  // Notifications push : toucher une notification ouvre l'écran concerné
+  useNotifications(user?.id, (data) => {
+    if (data.type === 'message') {
+      if (user?.id) getConversations(user.id).then(setConversations).catch(() => {});
+      setActiveTab('messages');
+      if (data.conv_id) setActiveConversationId(data.conv_id);
+    } else if (data.type === 'reponse' || data.type === 'journal') {
+      if (user?.id && role) {
+        getGardesEnCours(user.id, role).then(g => setGardeEnCours(g?.[0] ?? null)).catch(() => {});
+      }
+      setActiveTab('journal');
+    } else if (data.type === 'demande') {
+      setActiveTab('journal');
+    }
+  });
 
   // Realtime : badge messages mis à jour dès qu'un message arrive
   useEffect(() => {

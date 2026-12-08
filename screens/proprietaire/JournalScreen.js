@@ -10,6 +10,7 @@ import { Badge, Avatar, Card, SectionLabel } from '../../components/UI';
 import { supabase, getJournaux, validerJournal, marquerGardeTerminee, soumettreAvis, hasAvis, getHistoriqueProprio, getMesDemandesOuvertes, annulerDemandeOuverte, creerDemandeOuverte, modifierDemandeOuverte, getAnimaux, getDemandesEnvoyees, annulerDemandeDirecte } from '../../lib/supabase';
 import { sendLocalNotification } from '../../hooks/useNotifications';
 import DemandeGardeModal from '../../components/DemandeGardeModal';
+import CartePromenade from '../../components/CartePromenade';
 import { SERVICE_MAP } from '../../lib/services';
 import { fichesCompletes } from '../../lib/animaux';
 
@@ -180,25 +181,13 @@ export default function JournalScreen({ garde, user, onGardeTerminee, onComplete
     getAnimaux(user.id).then(setMesAnimaux).catch(() => {}).finally(() => setAnimauxCharges(true));
   }, [user?.id, rechargerDemandes]);
 
-  // Réponse d'un pawsitter en direct : liste rafraîchie + notification
+  // Réponse d'un pawsitter en direct : liste rafraîchie (la notification vient du serveur)
   useEffect(() => {
     if (!user?.id) return;
     const channel = supabase
       .channel('journal-proprio-demandes')
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'gardes',
-          filter: `proprio_id=eq.${user.id}` }, async (payload) => {
-        const s = payload.new?.statut;
-        const list = await rechargerDemandes();
-        if (s !== 'en_cours' && s !== 'refusee') return;
-        const d = list.find(x => x.id === payload.new.id);
-        if (!d) return;
-        sendLocalNotification({
-          title: s === 'en_cours' ? '✓ Demande acceptée' : 'Demande refusée',
-          body:  s === 'en_cours'
-            ? `${d.gardien.nom} a accepté ta demande de garde 🐾`
-            : `${d.gardien.nom} n'est pas disponible. Tu peux proposer la garde à un autre pawsitter.`,
-        }).catch(() => {});
-      })
+          filter: `proprio_id=eq.${user.id}` }, () => { rechargerDemandes(); })
       .subscribe();
     return () => { supabase.removeChannel(channel); };
   }, [user?.id, rechargerDemandes]);
@@ -781,6 +770,10 @@ const JournalCard = ({ journal, onValider }) => {
           </View>
         ))}
       </View>
+
+      {journal.promenade_done && journal.promenade_coords ? (
+        <CartePromenade coords={journal.promenade_coords} />
+      ) : null}
 
       {/* Note */}
       {journal.note ? (
